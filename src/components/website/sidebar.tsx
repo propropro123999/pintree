@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Sidebar,
   SidebarHeader,
@@ -17,6 +17,7 @@ import Link from "next/link";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSettingImages } from "@/hooks/useSettingImages";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
+
 interface Collection {
   id: string;
   name: string;
@@ -39,6 +40,64 @@ interface WebsiteSidebarProps {
   currentFolderId: string | null;
 }
 
+// Animated collapsible wrapper for folder children
+function AnimatedCollapse({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | undefined>(open ? undefined : 0);
+  const [overflow, setOverflow] = useState(open ? "visible" : "hidden");
+  const firstRender = useRef(true);
+
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+
+    const el = ref.current;
+    if (!el) return;
+
+    if (open) {
+      const scrollH = el.scrollHeight;
+      setHeight(scrollH);
+      setOverflow("hidden");
+      const timer = setTimeout(() => {
+        setHeight(undefined);
+        setOverflow("visible");
+      }, 200);
+      return () => clearTimeout(timer);
+    } else {
+      // Set to current height first, then collapse to 0
+      setHeight(el.scrollHeight);
+      setOverflow("hidden");
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setHeight(0);
+        });
+      });
+    }
+  }, [open]);
+
+  return (
+    <div
+      ref={ref}
+      style={{
+        height: height !== undefined ? `${height}px` : "auto",
+        overflow,
+        transition: "height 200ms ease-out, opacity 200ms ease-out",
+        opacity: open ? 1 : 0,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function WebsiteSidebar({
   onFolderSelect,
   onCollectionChange,
@@ -56,9 +115,9 @@ export function WebsiteSidebar({
   const [folders, setFolders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const { images, isLoading, error } = useSettingImages("logoUrl");
+  const { images, isLoading } = useSettingImages("logoUrl");
 
-  // 获取书签集合列表
+  // Fetch collections
   useEffect(() => {
     const fetchCollections = async () => {
       try {
@@ -67,23 +126,16 @@ export function WebsiteSidebar({
         const data = await response.json();
 
         if (!Array.isArray(data)) {
-          console.error("API returned data format is incorrect");
           setCollections([]);
           return;
         }
 
-        const publicCollections = data;
-        setCollections(publicCollections);
+        setCollections(data);
 
-        // 如果有公开的书签集合且没有选中的集合，选择第一个
-        if (publicCollections.length > 0 && !selectedCollectionId) {
-          const firstCollection = publicCollections[0];
-          if (onCollectionChange) {
-            onCollectionChange(firstCollection.id);
-          }
+        if (data.length > 0 && !selectedCollectionId) {
+          onCollectionChange?.(data[0].id);
         }
-      } catch (error) {
-        console.error("Get bookmark collection failed:", error);
+      } catch {
         setCollections([]);
       } finally {
         setLoading(false);
@@ -92,7 +144,7 @@ export function WebsiteSidebar({
     fetchCollections();
   }, []);
 
-  // 获取文件夹树
+  // Fetch folder tree
   useEffect(() => {
     if (selectedCollectionId) {
       const fetchFolders = async () => {
@@ -103,20 +155,20 @@ export function WebsiteSidebar({
           const data = await response.json();
           setFolders(data);
           setFolderTree(buildFolderTree(data));
-        } catch (error) {
-          console.error("Get folders failed:", error);
+        } catch {
+          // Silently handle
         }
       };
       fetchFolders();
     }
   }, [selectedCollectionId]);
 
-  // 添加一个新的 useEffect 来处理文件夹展开
+  // Expand parent folders when currentFolderId changes
   useEffect(() => {
     if (currentFolderId && folders.length > 0) {
       const expandParentFolders = (folderId: string) => {
         const folder = folders.find((f) => f.id === folderId);
-        if (folder && folder.parentId) {
+        if (folder?.parentId) {
           setExpandedFolders((prev) => {
             const next = new Set(prev);
             next.add(folder.parentId!);
@@ -126,27 +178,24 @@ export function WebsiteSidebar({
         }
       };
 
-      // 确保当前文件夹也被展开
       setExpandedFolders((prev) => {
         const next = new Set(prev);
         next.add(currentFolderId);
         return next;
       });
-
       expandParentFolders(currentFolderId);
     }
 
-    // if currentFolderId is not set, and there is only one root folder, expand it
-    const rootFolders = folders.filter(folder => !folder.parentId);
-    if(!currentFolderId && rootFolders.length === 1) {
+    // Auto-expand single root folder
+    const rootFolders = folders.filter((folder) => !folder.parentId);
+    if (!currentFolderId && rootFolders.length === 1) {
       setExpandedFolders(new Set([rootFolders[0].id]));
     }
   }, [currentFolderId, folders]);
 
-  const buildFolderTree = (folders: any[]): FolderNode[] => {
+  const buildFolderTree = useCallback((folders: any[]): FolderNode[] => {
     const folderMap = new Map();
 
-    // 第一步：创建所有节点的映射
     folders.forEach((folder) => {
       folderMap.set(folder.id, {
         ...folder,
@@ -156,38 +205,26 @@ export function WebsiteSidebar({
       });
     });
 
-    // 第二步：计算每个文件夹的路径和层级
     const calculateLevel = (
       folderId: string,
       visited = new Set<string>()
     ): number => {
-      if (visited.has(folderId)) {
-        console.warn("Circular reference detected:", folderId);
-        return 0;
-      }
+      if (visited.has(folderId)) return 0;
 
       const folder = folderMap.get(folderId);
       if (!folder) return 0;
-      if (folder.level !== 0) return folder.level; // 如果已经计算过，直接返回
+      if (folder.level !== 0) return folder.level;
 
       visited.add(folderId);
-
-      if (!folder.parentId) {
-        folder.level = 0;
-      } else {
-        folder.level = calculateLevel(folder.parentId, visited) + 1;
-      }
-
+      folder.level = !folder.parentId
+        ? 0
+        : calculateLevel(folder.parentId, visited) + 1;
       visited.delete(folderId);
       return folder.level;
     };
 
-    // 为所有文件夹计算层级
-    folders.forEach((folder) => {
-      calculateLevel(folder.id);
-    });
+    folders.forEach((folder) => calculateLevel(folder.id));
 
-    // 第三步：构建树结构
     const rootFolders: FolderNode[] = [];
     folders.forEach((folder) => {
       const node = folderMap.get(folder.id);
@@ -196,7 +233,6 @@ export function WebsiteSidebar({
         if (parent) {
           parent.children.push(node);
         } else {
-          // 如果找不到父文件夹，作为根文件夹处理
           rootFolders.push(node);
         }
       } else {
@@ -204,26 +240,10 @@ export function WebsiteSidebar({
       }
     });
 
-    // 添加调试日志
-    const logFolderStructure = (folders: FolderNode[], prefix = "") => {
-      folders.forEach((folder) => {
-        console.log(`${prefix}${folder.name} (Level: ${folder.level})`);
-        if (folder.children.length > 0) {
-          logFolderStructure(folder.children, prefix + "  ");
-        }
-      });
-    };
-
-    // 在开发环境下输出文件夹结构
-    if (process.env.NODE_ENV === "development") {
-      console.log("Folder structure:");
-      logFolderStructure(rootFolders);
-    }
-
     return rootFolders;
-  };
+  }, []);
 
-  const toggleFolder = (folderId: string, e: React.MouseEvent) => {
+  const toggleFolder = useCallback((folderId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setExpandedFolders((prev) => {
       const next = new Set(prev);
@@ -234,80 +254,11 @@ export function WebsiteSidebar({
       }
       return next;
     });
-  };
+  }, []);
 
-  const renderFolderTree = (folders: FolderNode[]) => {
-    return folders.map((folder) => (
-      <div key={folder.id}>
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            onClick={() => handleFolderSelect(folder.id)}
-            className={cn(
-              "flex items-center w-full",
-              "transition-colors hover:bg-gray-200/50 active:bg-gray-200/50 rounded-xl",
-              currentFolderId === folder.id ? "bg-gray-200/50" : ""
-            )}
-            style={{
-              paddingLeft: `${folder.level * 5 + 12}px`,
-            }}
-          >
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <div className="flex items-center w-8">
-                {folder.children.length > 0 ? (
-                  <ChevronRight
-                    className={cn(
-                      "h-4 w-4 shrink-0 transition-transform",
-                      expandedFolders.has(folder.id) && "rotate-90",
-                      currentFolderId === folder.id &&
-                        "text-emerald-600 dark:text-emerald-400"
-                    )}
-                    onClick={(e) => toggleFolder(folder.id, e)}
-                  />
-                ) : (
-                  <div className="w-4" />
-                )}
-                {expandedFolders.has(folder.id) ? (
-                  <FolderOpen
-                    className={cn(
-                      "h-4 w-4 shrink-0 fill-current",
-                      currentFolderId === folder.id &&
-                        "text-emerald-600 dark:text-emerald-400"
-                    )}
-                  />
-                ) : (
-                  <Folder
-                    className={cn(
-                      "h-4 w-4 shrink-0 fill-current",
-                      currentFolderId === folder.id &&
-                        "text-emerald-600 dark:text-emerald-400"
-                    )}
-                  />
-                )}
-              </div>
-              <span
-                className={cn(
-                  "truncate",
-                  currentFolderId === folder.id &&
-                    "text-emerald-600 dark:text-emerald-400 font-medium"
-                )}
-              >
-                {folder.name}
-              </span>
-            </div>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-
-        {expandedFolders.has(folder.id) && folder.children.length > 0 && (
-          <div>{renderFolderTree(folder.children)}</div>
-        )}
-      </div>
-    ));
-  };
-
-  const handleFolderSelect = (folderId: string) => {
-    // 如果文件夹有子文件夹，则展开/折叠该文件夹
-    const folder = folders.find((f) => f.id === folderId);
-    if (folder) {
+  const handleFolderSelect = useCallback(
+    (folderId: string) => {
+      // Toggle expand for folders with children
       const hasChildren = folders.some((f) => f.parentId === folderId);
       if (hasChildren) {
         setExpandedFolders((prev) => {
@@ -320,32 +271,106 @@ export function WebsiteSidebar({
           return next;
         });
       }
-    }
 
-    // 原有的文件夹选择逻辑
-    if (onFolderSelect) {
-      onFolderSelect(folderId);
-    } else {
-      const currentSearchParams = new URLSearchParams(searchParams.toString());
-      currentSearchParams.set("folderId", folderId);
-      router.push(`${pathname}?${currentSearchParams.toString()}`, {
-        scroll: false,
-      });
-    }
-  };
+      if (onFolderSelect) {
+        onFolderSelect(folderId);
+      } else {
+        const currentSearchParams = new URLSearchParams(
+          searchParams.toString()
+        );
+        currentSearchParams.set("folderId", folderId);
+        router.push(`${pathname}?${currentSearchParams.toString()}`, {
+          scroll: false,
+        });
+      }
+    },
+    [folders, onFolderSelect, searchParams, pathname, router]
+  );
 
-  const SidebarSkeleton = () => {
-    return (
-      <div className="space-y-4 p-4">
-        {/* 文件夹列表骨架屏 */}
-        <div className="space-y-2">
-          {[...Array(5)].map((_, i) => (
-            <Skeleton key={i} className="h-8 w-full rounded-md" />
-          ))}
+  const renderFolderTree = (folderNodes: FolderNode[]) => {
+    return folderNodes.map((folder) => {
+      const isSelected = currentFolderId === folder.id;
+      const isExpanded = expandedFolders.has(folder.id);
+      const hasChildren = folder.children.length > 0;
+
+      return (
+        <div key={folder.id}>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              onClick={() => handleFolderSelect(folder.id)}
+              className={cn(
+                "flex items-center w-full",
+                "transition-colors duration-150 rounded-xl",
+                "hover:bg-muted/70 active:bg-muted",
+                isSelected && "bg-muted"
+              )}
+              style={{
+                paddingLeft: `${folder.level * 12 + 12}px`,
+              }}
+            >
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <div className="flex items-center w-8 shrink-0">
+                  {hasChildren ? (
+                    <ChevronRight
+                      className={cn(
+                        "h-4 w-4 shrink-0 text-muted-foreground",
+                        "transition-transform duration-200 ease-out",
+                        isExpanded && "rotate-90",
+                        isSelected && "text-emerald-600 dark:text-emerald-400"
+                      )}
+                      onClick={(e) => toggleFolder(folder.id, e)}
+                    />
+                  ) : (
+                    <div className="w-4" />
+                  )}
+                  {isExpanded ? (
+                    <FolderOpen
+                      className={cn(
+                        "h-4 w-4 shrink-0 fill-current text-muted-foreground",
+                        isSelected && "text-emerald-600 dark:text-emerald-400"
+                      )}
+                    />
+                  ) : (
+                    <Folder
+                      className={cn(
+                        "h-4 w-4 shrink-0 fill-current text-muted-foreground",
+                        isSelected && "text-emerald-600 dark:text-emerald-400"
+                      )}
+                    />
+                  )}
+                </div>
+                <span
+                  className={cn(
+                    "truncate text-sm",
+                    isSelected &&
+                      "text-emerald-600 dark:text-emerald-400 font-medium"
+                  )}
+                >
+                  {folder.name}
+                </span>
+              </div>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+
+          {hasChildren && (
+            <AnimatedCollapse open={isExpanded}>
+              {renderFolderTree(folder.children)}
+            </AnimatedCollapse>
+          )}
         </div>
-      </div>
-    );
+      );
+    });
   };
+
+  const SidebarSkeleton = () => (
+    <div className="space-y-4 p-4">
+      <div className="space-y-2">
+        {[...Array(5)].map((_, i) => (
+          <Skeleton key={i} className="h-8 w-full rounded-md" />
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <Sidebar className="flex flex-col h-screen bg-[#F9F9F9]">
@@ -398,7 +423,7 @@ export function WebsiteSidebar({
             )}
           </SidebarMenu>
         </SidebarGroup>
-      </SidebarContent>{" "}
+      </SidebarContent>
     </Sidebar>
   );
 }

@@ -1,19 +1,51 @@
 "use client";
 
 import { useState, useEffect, useCallback, Suspense } from "react";
-import {  useSearchParams, useRouter, usePathname } from "next/navigation";
+import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { WebsiteSidebar } from "@/components/website/sidebar";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { BookmarkGrid } from "@/components/bookmark/BookmarkGrid";
 import { Header } from "@/components/website/header";
-
 import { Footer } from "@/components/website/footer";
 import { TopBanner } from "@/components/website/top-banner";
-
 import { GetStarted } from "@/components/website/get-started";
 import { BackToTop } from "@/components/website/back-to-top";
-
+import { Skeleton } from "@/components/ui/skeleton";
 import { Collection } from "@prisma/client";
+
+function PageSkeleton() {
+  return (
+    <div className="flex min-h-screen flex-col bg-background">
+      <div className="flex flex-1">
+        {/* Sidebar skeleton */}
+        <div className="w-[260px] border-r bg-[#F9F9F9] p-4 space-y-4 hidden md:block">
+          <Skeleton className="h-[60px] w-full" />
+          <div className="space-y-2 mt-6">
+            {[...Array(6)].map((_, i) => (
+              <Skeleton key={i} className="h-8 w-full rounded-md" />
+            ))}
+          </div>
+        </div>
+        {/* Main content skeleton */}
+        <div className="flex-1 flex flex-col">
+          <div className="h-16 border-b flex items-center px-4">
+            <Skeleton className="h-8 w-8 rounded" />
+          </div>
+          <div className="flex-1 p-6 space-y-6">
+            <div className="flex justify-center">
+              <Skeleton className="h-12 w-[600px] rounded-xl" />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-6 mt-12">
+              {[...Array(12)].map((_, i) => (
+                <Skeleton key={i} className="h-[90px] rounded-2xl" />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function SearchParamsComponent() {
   const pathname = usePathname();
@@ -28,13 +60,21 @@ function SearchParamsComponent() {
   const router = useRouter();
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-  const routeToFolderInCollection = (collection: Collection, folderId?: string | null) => {
-    const currentSearchParams = new URLSearchParams(searchParams.toString());
-    collection?.slug ? currentSearchParams.set("collection", collection.slug) : currentSearchParams.delete("collection");
-    folderId ? currentSearchParams.set("folderId", folderId) : currentSearchParams.delete("folderId");
-    router.push(`${pathname}?${currentSearchParams.toString()}`);
-  }
+  const routeToFolderInCollection = useCallback(
+    (collection: Collection, folderId?: string | null) => {
+      const currentSearchParams = new URLSearchParams(searchParams.toString());
+      collection?.slug
+        ? currentSearchParams.set("collection", collection.slug)
+        : currentSearchParams.delete("collection");
+      folderId
+        ? currentSearchParams.set("folderId", folderId)
+        : currentSearchParams.delete("folderId");
+      router.push(`${pathname}?${currentSearchParams.toString()}`);
+    },
+    [searchParams, pathname, router]
+  );
 
+  // Fetch collections only once on mount, handle folder from URL separately
   useEffect(() => {
     const folderId = searchParams.get("folderId");
     setCurrentFolderId(folderId);
@@ -46,7 +86,6 @@ function SearchParamsComponent() {
         const data = await response.json();
         setCollections(data);
 
-        // set selected collection by slug
         if (collectionSlug) {
           const currentCollection = data.find(
             (c: Collection) => c.slug === collectionSlug
@@ -61,93 +100,98 @@ function SearchParamsComponent() {
           setCollectionName(defaultCollection?.name ?? "");
         }
       } catch (error) {
-        console.error("获取 collections 失败:", error);
+        console.error("Failed to fetch collections:", error);
       } finally {
         setIsLoading(false);
       }
     };
 
     fetchCollectionsAndSetDefault();
-  }, [searchParams]);
+  }, [searchParams, collectionSlug]);
 
+  const handleCollectionChange = useCallback(
+    (id: string) => {
+      const collection = collections.find((c) => c.id === id);
+      if (!collection) return;
 
+      setSelectedCollectionId(id);
+      setCollectionName(collection.name || "");
+      setCurrentFolderId(null);
 
-  const handleCollectionChange = (id: string) => {
-    const collection = collections.find((c) => c.id === id);
-    if (!collection) return;
+      routeToFolderInCollection(collection);
+    },
+    [collections, routeToFolderInCollection]
+  );
 
-    setSelectedCollectionId(id);
-    setCollectionName(collection.name || "");
-    setCurrentFolderId(null);
+  const handleFolderSelect = useCallback(
+    (id: string | null) => {
+      const collection = collections.find(
+        (c) => c.id === selectedCollectionId
+      );
+      if (!collection) return;
 
-    routeToFolderInCollection(collection);
-  };
-
-  const handleFolderSelect = (id: string | null) => {
-    const collection = collections.find((c) => c.id === selectedCollectionId);
-    if (!collection) return;
-
-    routeToFolderInCollection(collection, id);
-    setCurrentFolderId(id);
-  };
+      routeToFolderInCollection(collection, id);
+      setCurrentFolderId(id);
+    },
+    [collections, selectedCollectionId, routeToFolderInCollection]
+  );
 
   const refreshData = useCallback(async () => {
     if (selectedCollectionId) {
-      try {
-        setRefreshTrigger((prev) => prev + 1);
-      } catch (error) {
-        console.error("刷新数据失败:", error);
-      }
+      setRefreshTrigger((prev) => prev + 1);
     }
-  }, [selectedCollectionId, currentFolderId]);
+  }, [selectedCollectionId]);
+
+  // Show skeleton layout instead of a spinner
+  if (isLoading && !collections.length) {
+    return <PageSkeleton />;
+  }
+
+  if (!selectedCollectionId && !collectionSlug) {
+    return (
+      <div className="flex min-h-screen flex-col bg-background">
+        <div className="flex flex-1">
+          <SidebarProvider>
+            <GetStarted />
+          </SidebarProvider>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <TopBanner />
       <div className="flex flex-1">
         <SidebarProvider>
-          {
-          isLoading && !collections.length ? (
-            <div className="flex flex-1 items-center justify-center">
-              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-            </div>
-          ) : 
-          selectedCollectionId || collectionSlug ? (
-            <>
-              <WebsiteSidebar
-                selectedCollectionId={selectedCollectionId}
+          <WebsiteSidebar
+            selectedCollectionId={selectedCollectionId}
+            currentFolderId={currentFolderId}
+            onCollectionChange={handleCollectionChange}
+            onFolderSelect={handleFolderSelect}
+          />
+          <div className="flex flex-1 flex-col">
+            <Header
+              selectedCollectionId={selectedCollectionId}
+              currentFolderId={currentFolderId}
+              onBookmarkAdded={refreshData}
+            />
+            <div className="flex-1 overflow-y-auto">
+              <BookmarkGrid
+                key={selectedCollectionId}
+                collectionId={selectedCollectionId}
                 currentFolderId={currentFolderId}
-                onCollectionChange={handleCollectionChange}
-                onFolderSelect={handleFolderSelect}
+                collectionName={collectionName}
+                collectionSlug={
+                  collections.find((c) => c.id === selectedCollectionId)
+                    ?.slug || ""
+                }
+                refreshTrigger={refreshTrigger}
               />
-              <div className="flex flex-1 flex-col space-y-8">
-                <Header
-                  selectedCollectionId={selectedCollectionId}
-                  currentFolderId={currentFolderId}
-                  onBookmarkAdded={refreshData}
-                />
-                <div className="flex-1 overflow-y-auto">
-                  <BookmarkGrid
-                    key={`${selectedCollectionId}-${currentFolderId}`}
-                    collectionId={selectedCollectionId}
-                    currentFolderId={currentFolderId}
-                    collectionName={collectionName}
-                    collectionSlug={
-                      collections.find((c) => c.id === selectedCollectionId)
-                        ?.slug || ""
-                    }
-                    refreshTrigger={refreshTrigger}
-                  />
-                </div>
-                <Footer />
-              </div>
-              <BackToTop />
-            </>
-          ) : (
-            <div className="flex flex-1">
-              <GetStarted />
             </div>
-          )}
+            <Footer />
+          </div>
+          <BackToTop />
         </SidebarProvider>
       </div>
     </div>
@@ -156,7 +200,7 @@ function SearchParamsComponent() {
 
 export default function Page() {
   return (
-    <Suspense fallback={<div>Loading...</div>}>
+    <Suspense fallback={<PageSkeleton />}>
       <SearchParamsComponent />
     </Suspense>
   );
